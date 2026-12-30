@@ -1,0 +1,88 @@
+name: Build AbenYingshi (leanback)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, fongmi, master ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK & packages
+        run: |
+          export ANDROID_HOME=$HOME/android-sdk
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -fsSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+
+      - name: Prepare local.properties + keystore
+        env:
+          KS_B64: ${{ secrets.ABEN_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ABEN_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ABEN_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ABEN_KEY_PASSWORD }}
+        run: |
+          mkdir -p keystore
+          echo "$KS_B64" | base64 -d > keystore/release.p12
+          {
+            echo "sdk.dir=$ANDROID_HOME"
+            echo "cmake.dir=$ANDROID_HOME/cmake/3.22.1"
+            echo "storeFile=$GITHUB_WORKSPACE/keystore/release.p12"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASS"
+            echo "storePassword=$KS_PASS"
+          } > local.properties
+          # 不打印 local.properties（含签名凭证）
+
+      - name: Build leanback release (arm64 + armv7)
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleLeanbackRelease \
+            -PappVersionName="5.8.7-aben" \
+            -PappVersionCode="600" \
+            --no-configuration-cache --no-daemon --stacktrace
+
+      - name: Collect APKs
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/leanback/release/*.apk out/ || true
+          ls -l out
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aben-yingshi-leanback
+          path: out/*.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: aben-${{ github.run_number }}
+          name: 阿本影视 ${{ github.run_number }}
+          body: "基于 NewTV2 (FongMi/TV 5.8.7) 改名版 · 应用名：阿本影视"
+          files: out/*.apk
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
